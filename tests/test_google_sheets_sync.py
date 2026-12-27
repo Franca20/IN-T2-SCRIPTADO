@@ -2,17 +2,23 @@ import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from openpyxl import Workbook
+from selenium.common.exceptions import StaleElementReferenceException
 
+import planilha_linehaul
 from planilha_linehaul import (
     HISTORY_EVENT_COLUMN,
     HISTORY_EVENT_HEADER,
     HISTORY_TIME_COLUMN,
     HISTORY_TIME_HEADER,
+    NoDataAvailableError,
+    _save_collection_if_available,
     _replace_google_sheet,
     _replace_hapi_snapshot,
     _read_trip_workbook,
+    _extract_current_table_data,
     _compare_site_snapshot,
     _sync_finished_google_sheet,
     _update_finished_drivers,
@@ -59,6 +65,43 @@ class GoogleSheetsSyncTests(unittest.TestCase):
             sheet.append(row)
         workbook.save(path)
         workbook.close()
+
+    def test_table_extraction_retries_when_page_replaces_table(self):
+        expected = (["LH Trip"], [["LT-1"]], "Resumo")
+        with (
+            patch.object(
+                planilha_linehaul,
+                "_find_sections_with_text",
+                return_value=["section"],
+            ),
+            patch.object(
+                planilha_linehaul,
+                "_extract_table_data",
+                side_effect=[
+                    StaleElementReferenceException(),
+                    expected,
+                ],
+            ) as extract,
+        ):
+            result = _extract_current_table_data(object())
+
+        self.assertEqual(result, expected)
+        self.assertEqual(extract.call_count, 2)
+
+    def test_empty_collection_preserves_last_workbook_and_signals_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output_path = Path(directory) / "dados_SOC-PR4.xlsx"
+            output_path.write_bytes(b"previous valid workbook")
+            with patch.object(planilha_linehaul, "_write_spreadsheet") as write:
+                with self.assertRaises(NoDataAvailableError):
+                    _save_collection_if_available(
+                        ["LH Trip"], [], "", output_path
+                    )
+
+            write.assert_not_called()
+            self.assertEqual(
+                output_path.read_bytes(), b"previous valid workbook"
+            )
 
     def test_current_sheet_is_replaced_with_latest_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:

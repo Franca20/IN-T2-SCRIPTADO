@@ -59,6 +59,9 @@ historicos registram `evento` (`Descarregado`) e a data/hora de deteccao
 Depois de consultar PR1 e PR4 em sequencia, o script aguarda cinco minutos,
 atualiza a pagina e inicia um novo ciclo. Deixe o terminal e o Chrome abertos
 enquanto quiser manter a atualizacao; use `Ctrl+C` no terminal para parar.
+Se uma consulta nao retornar viagens, o script preserva os arquivos e abas
+anteriores daquele centro, continua o ciclo do outro e tenta novamente no
+proximo intervalo de cinco minutos.
 
 Depois de cada coleta, o script compara cada arquivo `dados_SOC-*.xlsx` com
 sua copia anterior (`H-API-PR1.xlsx` ou `H-API-PR4.xlsx`). As LTs que

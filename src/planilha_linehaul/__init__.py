@@ -68,6 +68,10 @@ class SiteRuntime:
     finished_worksheet: Worksheet
 
 
+class NoDataAvailableError(Exception):
+    pass
+
+
 SITE_CONFIGS = (
     SiteConfig(
         filter_value="SOC-PR1",
@@ -298,6 +302,21 @@ def _extract_table_data(sections):
     raise TimeoutException("Nao encontrei a tabela de viagens dentro de .secao.")
 
 
+def _extract_current_table_data(driver: webdriver.Chrome):
+    def extract_if_stable(browser: webdriver.Chrome):
+        sections = _find_sections_with_text(browser)
+        if not sections:
+            return False
+        try:
+            return _extract_table_data(sections)
+        except StaleElementReferenceException:
+            return False
+
+    return WebDriverWait(
+        driver, WAIT_SECONDS, poll_frequency=0.1
+    ).until(extract_if_stable)
+
+
 def _write_spreadsheet(
     headers: list[str],
     rows: list[list[str]],
@@ -318,6 +337,20 @@ def _write_spreadsheet(
             sheet.cell(row=row_number, column=column, value=value)
 
     workbook.save(output_path)
+
+
+def _save_collection_if_available(
+    headers: list[str],
+    rows: list[list[str]],
+    summary: str,
+    output_path: Path,
+) -> int:
+    if not rows:
+        raise NoDataAvailableError(
+            "A consulta ainda nao retornou viagens."
+        )
+    _write_spreadsheet(headers, rows, summary, output_path)
+    return len(rows)
 
 
 def _normalize_trip_id(value) -> str:
@@ -914,15 +947,16 @@ def _update_workbook(
     filter_input.send_keys(Keys.ENTER)
     WebDriverWait(driver, 120).until(_loading_overlay_is_hidden)
 
-    sections = WebDriverWait(driver, WAIT_SECONDS).until(
-        _find_sections_with_text
-    )
-    headers, rows, summary = _extract_table_data(sections)
-    if not rows:
-        raise TimeoutException("A tabela de viagens nao retornou linhas de dados.")
+    try:
+        headers, rows, summary = _extract_current_table_data(driver)
+    except TimeoutException as error:
+        raise NoDataAvailableError(
+            "A pagina ainda nao exibiu dados para esta consulta."
+        ) from error
 
-    _write_spreadsheet(headers, rows, summary, output_path)
-    return len(rows)
+    return _save_collection_if_available(
+        headers, rows, summary, output_path
+    )
 
 
 def main() -> None:
@@ -1044,10 +1078,19 @@ def main() -> None:
                     remote_history_count = _sync_finished_google_sheet(
                         site.finished_worksheet, site.history_path
                     )
+                except NoDataAvailableError as error:
+                    print(
+                        f"{config.filter_value}: {error} Os arquivos e abas "
+                        "anteriores foram preservados; nova tentativa no "
+                        "proximo ciclo.",
+                        flush=True,
+                    )
+                    continue
                 except (
                     TimeoutException,
                     PermissionError,
                     RuntimeError,
+                    StaleElementReferenceException,
                     gspread.exceptions.GSpreadException,
                 ) as error:
                     print(
